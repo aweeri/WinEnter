@@ -18,9 +18,44 @@
 // Custom message identifiers
 #define WM_TRAYICON (WM_USER + 1)
 #define ID_TRAY_EXIT 1001
+#define ID_TRAY_CMD 1002
+#define ID_TRAY_POWERSHELL 1003
+
+#define SHELL_CMD 0
+#define SHELL_POWERSHELL 1
+#define WINENTER_REG_PATH "Software\\WinEnter"
+#define WINENTER_REG_VALUE "SelectedShell"
+
+int selectedShell = SHELL_CMD;
 
 NOTIFYICONDATA nid;
 HHOOK hKeyboardHook;
+
+static int LoadSelectedShell(void) {
+    HKEY hKey;
+    DWORD shell = SHELL_CMD;
+    DWORD dataSize = sizeof(shell);
+
+    if (RegOpenKeyEx(HKEY_CURRENT_USER, WINENTER_REG_PATH, 0, KEY_READ, &hKey) == ERROR_SUCCESS) {
+        if (RegGetValue(hKey, NULL, WINENTER_REG_VALUE, RRF_RT_REG_DWORD, NULL, &shell, &dataSize) != ERROR_SUCCESS) {
+            shell = SHELL_CMD;
+        }
+        RegCloseKey(hKey);
+    }
+
+    return (shell == SHELL_POWERSHELL) ? SHELL_POWERSHELL : SHELL_CMD;
+}
+
+static void SaveSelectedShell(int shell) {
+    HKEY hKey;
+    DWORD value = (DWORD)shell;
+    DWORD disposition;
+
+    if (RegCreateKeyEx(HKEY_CURRENT_USER, WINENTER_REG_PATH, 0, NULL, REG_OPTION_NON_VOLATILE, KEY_WRITE, NULL, &hKey, &disposition) == ERROR_SUCCESS) {
+        RegSetValueEx(hKey, WINENTER_REG_VALUE, 0, REG_DWORD, (const BYTE *)&value, sizeof(value));
+        RegCloseKey(hKey);
+    }
+}
 
 // Low-Level Keyboard Hook Procedure
 LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
@@ -31,12 +66,13 @@ LRESULT CALLBACK LowLevelKeyboardProc(int nCode, WPARAM wParam, LPARAM lParam) {
             // Check if either the Left or Right Windows key is held down
             if ((GetAsyncKeyState(VK_LWIN) & 0x8000) || (GetAsyncKeyState(VK_RWIN) & 0x8000)) {
                 char userProfile[MAX_PATH];
+                const char* shellExe = (selectedShell == SHELL_POWERSHELL) ? "powershell.exe" : "cmd.exe";
                 
                 // Fallback to default directory if USERPROFILE is not found
                 if (GetEnvironmentVariable("USERPROFILE", userProfile, MAX_PATH)) {
-                    ShellExecute(NULL, "open", "cmd.exe", NULL, userProfile, SW_SHOWNORMAL);
+                    ShellExecute(NULL, "open", shellExe, NULL, userProfile, SW_SHOWNORMAL);
                 } else {
-                    ShellExecute(NULL, "open", "cmd.exe", NULL, NULL, SW_SHOWNORMAL);
+                    ShellExecute(NULL, "open", shellExe, NULL, NULL, SW_SHOWNORMAL);
                 }
                 
                 return 1; // Block the keypress from reaching other applications (e.g., Narrator)
@@ -73,6 +109,9 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 POINT pt;
                 GetCursorPos(&pt);
                 HMENU hMenu = CreatePopupMenu();
+                AppendMenu(hMenu, MF_STRING | (selectedShell == SHELL_CMD ? MF_CHECKED : MF_UNCHECKED), ID_TRAY_CMD, "Command Prompt");
+                AppendMenu(hMenu, MF_STRING | (selectedShell == SHELL_POWERSHELL ? MF_CHECKED : MF_UNCHECKED), ID_TRAY_POWERSHELL, "PowerShell");
+                AppendMenu(hMenu, MF_SEPARATOR, 0, NULL);
                 AppendMenu(hMenu, MF_STRING, ID_TRAY_EXIT, "Exit");
                 
                 SetForegroundWindow(hwnd); // Required to make the menu close properly
@@ -81,6 +120,12 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
                 
                 if (cmd == ID_TRAY_EXIT) {
                     PostMessage(hwnd, WM_CLOSE, 0, 0);
+                } else if (cmd == ID_TRAY_CMD) {
+                    selectedShell = SHELL_CMD;
+                    SaveSelectedShell(selectedShell);
+                } else if (cmd == ID_TRAY_POWERSHELL) {
+                    selectedShell = SHELL_POWERSHELL;
+                    SaveSelectedShell(selectedShell);
                 }
             }
             break;
@@ -102,6 +147,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam) 
 
 // WinMain prevents a standard console window from appearing
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance, LPSTR lpCmdLine, int nCmdShow) {
+    selectedShell = LoadSelectedShell();
     const char CLASS_NAME[] = "CmdLauncherClass";
 
     WNDCLASSEX wc = {0};
